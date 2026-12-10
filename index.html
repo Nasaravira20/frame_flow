@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="FrameFlow — extract high-quality PNG frames from video entirely in your browser."
+    />
+    <title>FrameFlow — Video Frame Extractor</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="aurora" aria-hidden="true"></div>
+
+    <header class="site-header">
+      <div class="logo">
+        <span class="logo-mark" aria-hidden="true"></span>
+        <span class="logo-text">FrameFlow</span>
+      </div>
+      <p class="tagline">Lossless PNG frames · 100% in your browser</p>
+    </header>
+
+    <main class="layout">
+      <section class="panel glass" id="upload-panel">
+        <h2>Upload video</h2>
+        <div
+          class="dropzone"
+          id="dropzone"
+          tabindex="0"
+          role="button"
+          aria-label="Upload or drop a video file"
+        >
+          <input
+            type="file"
+            id="file-input"
+            accept="video/*"
+            hidden
+          />
+          <div class="dropzone-inner">
+            <span class="dropzone-icon" aria-hidden="true">▶</span>
+            <p class="dropzone-title">Drop a video here or click to browse</p>
+            <p class="dropzone-hint">
+              Files over 200&nbsp;MB are processed in time segments to limit memory use.
+            </p>
+          </div>
+        </div>
+        <div class="video-meta hidden" id="video-meta"></div>
+        <div class="segment-notice hidden" id="segment-notice"></div>
+      </section>
+
+      <section class="panel glass hidden" id="settings-panel">
+        <h2>Extraction</h2>
+        <div class="settings-grid">
+          <label class="field">
+            <span>Mode</span>
+            <select id="mode-select">
+              <option value="interval" selected>Interval (default 1s)</option>
+              <option value="fps">Target FPS</option>
+              <option value="all">Every frame (slow on long clips)</option>
+            </select>
+          </label>
+          <label class="field" id="interval-field">
+            <span>Interval (seconds)</span>
+            <input
+              type="number"
+              id="interval-input"
+              min="0.05"
+              step="0.05"
+              value="1"
+            />
+          </label>
+          <label class="field hidden" id="fps-field">
+            <span>Frames per second</span>
+            <input
+              type="number"
+              id="fps-input"
+              min="0.1"
+              step="0.1"
+              value="5"
+            />
+          </label>
+        </div>
+        <div class="actions-row">
+          <button type="button" class="btn primary" id="start-btn">
+            Start extraction
+          </button>
+          <button type="button" class="btn ghost" id="cancel-btn" disabled>
+            Cancel
+          </button>
+        </div>
+        <div class="progress-wrap hidden" id="progress-wrap">
+          <div class="progress-label">
+            <span id="progress-text">Preparing…</span>
+            <span id="progress-count"></span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="progress-fill"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel glass hidden" id="gallery-panel">
+        <div class="gallery-header">
+          <h2>Frames <span class="badge" id="frame-total">0</span></h2>
+          <h2 class="sr-only">Frame selection actions</h2>
+          <div class="gallery-actions">
+            <button type="button" class="btn ghost sm" id="select-all-btn">
+              Select all
+            </button>
+            <button type="button" class="btn ghost sm" id="clear-selection-btn">
+              Clear selection
+            </button>
+            <button
+              type="button"
+              class="btn primary sm"
+              id="zip-btn"
+              disabled
+            >
+              Download ZIP
+            </button>
+            <button type="button" class="btn danger sm" id="reset-btn">
+              New video &amp; free memory
+            </button>
+          </div>
+        </div>
+        <p class="gallery-hint" id="gallery-hint">
+          You can select frames while extraction is still running.
+        </p>
+        <div class="frame-grid" id="frame-grid" role="list"></div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <p>No uploads leave your device. Close the tab only after finishing or use reset to release memory.</p>
+    </footer>
+
+    <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+    <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js" defer></script>
+    <script src="app.js" defer></script>
+  </body>
+</html>
