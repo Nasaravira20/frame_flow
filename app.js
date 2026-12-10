@@ -1,4 +1,4 @@
-/** @typedef {{ index: number, time: number, thumbUrl: string }} FrameMeta */
+/** @typedef {{ index: number, time: number, thumbUrl: string, width: number, height: number }} FrameMeta */
 
 const SOFT_LIMIT_BYTES = 200 * 1024 * 1024;
 const DB_NAME = "frameflow-session";
@@ -22,6 +22,9 @@ const state = {
 
 /** @type {IDBDatabase | null} */
 let db = null;
+
+/** @type {HTMLVideoElement | null} */
+let decoderVideo = null;
 
 function formatBytes(n) {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
@@ -95,24 +98,78 @@ async function clearDb() {
   });
 }
 
-function waitSeek(video, time) {
+function once(target, event) {
   return new Promise((resolve, reject) => {
-    const onSeeked = () => {
-      cleanup();
-      resolve();
+    const onOk = (...args) => {
+      target.removeEventListener(event, onOk);
+      target.removeEventListener("error", onErr);
+      resolve(args);
     };
-    const onError = () => {
-      cleanup();
-      reject(new Error("Video seek failed"));
+    const onErr = () => {
+      target.removeEventListener(event, onOk);
+      target.removeEventListener("error", onErr);
+      reject(new Error(`${event} failed`));
     };
-    const cleanup = () => {
-      video.removeEventListener("seeked", onSeeked);
-      video.removeEventListener("error", onError);
-    };
-    video.addEventListener("seeked", onSeeked);
-    video.addEventListener("error", onError);
-    video.currentTime = Math.min(Math.max(time, 0), video.duration || time);
+    target.addEventListener(event, onOk, { once: true });
+    if (event !== "error") {
+      target.addEventListener("error", onErr, { once: true });
+    }
   });
+}
+
+/** Browsers often decode soft/low-res frames on seek unless the video is laid out at native size. */
+function applyNativeVideoLayout(video) {
+  const w = video.videoWidth;
+  const h = video.videoHeight;
+  if (!w || !h) return;
+  video.width = w;
+  video.height = h;
+  video.style.width = `${w}px`;
+  video.style.height = `${h}px`;
+}
+
+function getDecoderVideo() {
+  if (!decoderVideo) {
+    decoderVideo = document.createElement("video");
+    decoderVideo.className = "decoder-video";
+    decoderVideo.muted = true;
+    decoderVideo.playsInline = true;
+    decoderVideo.setAttribute("playsinline", "");
+    decoderVideo.preload = "auto";
+    decoderVideo.disablePictureInPicture = true;
+    document.body.appendChild(decoderVideo);
+  }
+  return decoderVideo;
+}
+
+function waitDecodedFrame(video) {
+  return new Promise((resolve, reject) => {
+    if (typeof video.requestVideoFrameCallback === "function") {
+      video.requestVideoFrameCallback(() => {
+        video.requestVideoFrameCallback(() => resolve());
+      });
+      return;
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    video.addEventListener(
+      "error",
+      () => reject(new Error("Video decode failed")),
+      { once: true }
+    );
+  });
+}
+
+async function waitSeek(video, time) {
+  const clamped = Math.min(Math.max(time, 0), video.duration || time);
+  if (Math.abs(video.currentTime - clamped) < 0.0005 && video.readyState >= 2) {
+    await waitDecodedFrame(video);
+    return;
+  }
+  video.pause();
+  const seeking = once(video, "seeked");
+  video.currentTime = clamped;
+  await seeking;
+  await waitDecodedFrame(video);
 }
 
 function canvasToBlob(canvas, type = "image/png") {
@@ -134,6 +191,8 @@ function makeThumbnailCanvas(sourceCanvas, maxSide) {
   thumb.width = tw;
   thumb.height = th;
   const ctx = thumb.getContext("2d");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
   ctx.drawImage(sourceCanvas, 0, 0, tw, th);
   return thumb;
 }
@@ -208,7 +267,7 @@ function appendFrameCard(meta) {
 
   const metaDiv = document.createElement("div");
   metaDiv.className = "frame-meta";
-  metaDiv.innerHTML = `<strong>#${meta.index}</strong><span>${meta.time.toFixed(3)}s</span>`;
+  metaDiv.innerHTML = `<strong>#${meta.index}</strong><span>${meta.time.toFixed(3)}s · ${meta.width}×${meta.height}</span>`;
 
   const dl = document.createElement("button");
   dl.type = "button";
@@ -248,18 +307,39 @@ function syncSelectionUi() {
   el("zip-btn").disabled = state.selected.size === 0;
 }
 
-async function captureAtTime(video, canvas, ctx, time) {
-  await waitSeek(video, time);
+async function paintVideoToCanvas(video, canvas, ctx) {
   const w = video.videoWidth;
   const h = video.videoHeight;
   if (!w || !h) throw new Error("Could not read video dimensions");
   canvas.width = w;
   canvas.height = h;
+  ctx.imageSmoothingEnabled = false;
+
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(video);
+      ctx.drawImage(bitmap, 0, 0, w, h);
+      bitmap.close();
+      return;
+    } catch {
+      /* fall through */
+    }
+  }
   ctx.drawImage(video, 0, 0, w, h);
+}
+
+async function captureAtTime(video, canvas, ctx, time) {
+  await waitSeek(video, time);
+  await paintVideoToCanvas(video, canvas, ctx);
   const fullBlob = await canvasToBlob(canvas);
   const thumbCanvas = makeThumbnailCanvas(canvas, THUMB_MAX);
   const thumbBlob = await canvasToBlob(thumbCanvas);
-  return { fullBlob, thumbBlob };
+  return {
+    fullBlob,
+    thumbBlob,
+    width: canvas.width,
+    height: canvas.height,
+  };
 }
 
 async function runExtraction() {
@@ -280,19 +360,21 @@ async function runExtraction() {
 
   await ensureDb();
 
-  const video = document.createElement("video");
+  const video = getDecoderVideo();
   video.src = state.videoUrl;
-  video.muted = true;
-  video.playsInline = true;
-  video.preload = "auto";
 
-  await new Promise((resolve, reject) => {
-    video.onloadedmetadata = () => resolve();
-    video.onerror = () => reject(new Error("Failed to load video"));
-  });
+  if (video.readyState < 1) {
+    await once(video, "loadedmetadata");
+  }
+  applyNativeVideoLayout(video);
+  await video.play().catch(() => {});
+  video.pause();
+  if (video.readyState < 2) {
+    await once(video, "loadeddata");
+  }
 
   const canvas = document.createElement("canvas");
-  const ctx = canvas.getContext("2d", { alpha: false });
+  const ctx = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
 
   const allTimes = buildTimestamps(mode, state.duration, interval, fps);
   const totalAcross = allTimes.length;
@@ -318,13 +400,18 @@ async function runExtraction() {
     for (const time of segTimes) {
       if (state.cancelled) break;
 
-      const { fullBlob, thumbBlob } = await captureAtTime(video, canvas, ctx, time);
+      const { fullBlob, thumbBlob, width, height } = await captureAtTime(
+        video,
+        canvas,
+        ctx,
+        time
+      );
       const index = state.frames.length + 1;
       const thumbUrl = URL.createObjectURL(thumbBlob);
 
       await putFullFrame(index, fullBlob);
 
-      const meta = { index, time, thumbUrl };
+      const meta = { index, time, thumbUrl, width, height };
       state.frames.push(meta);
       appendFrameCard(meta);
 
@@ -346,7 +433,12 @@ async function runExtraction() {
     await new Promise((r) => setTimeout(r, 0));
   }
 
+  video.pause();
   video.removeAttribute("src");
+  video.removeAttribute("width");
+  video.removeAttribute("height");
+  video.style.width = "";
+  video.style.height = "";
   video.load();
 
   state.extracting = false;
@@ -423,6 +515,12 @@ async function releaseAllMemory(notify = true) {
     /* ignore */
   }
   db = null;
+
+  if (decoderVideo) {
+    decoderVideo.pause();
+    decoderVideo.removeAttribute("src");
+    decoderVideo.load();
+  }
 
   if (state.videoUrl) {
     URL.revokeObjectURL(state.videoUrl);
